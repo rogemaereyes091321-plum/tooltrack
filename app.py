@@ -1,6 +1,7 @@
 """ToolTrack: a self-contained workshop inventory demo.
 
-Run with ``python app.py`` and open http://127.0.0.1:8000.
+Run with ``python app.py`` and open http://127.0.0.1:8000nns. If that port is in
+use, choose another with ``PORT=8001 python app.py``.
 The app uses only the Python standard library and stores its data in
 ``tooltrack_data.json`` beside this file. Demo logins use
 ``ToolTrack123!``; the admin account is admin@tooltrack.local.
@@ -15,17 +16,18 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import re
 import secrets
 import threading
 from datetime import date, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from errno import EADDRINUSE
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-
-HOST = "127.0.0.1"
-PORT = 8000
+HOST = "0.0.0.0"
+PORT = int(os.environ.get("PORT", 8000))
 DATA_FILE = Path(__file__).with_name("tooltrack_data.json")
 IMAGE_DIR = Path(__file__).with_name("tooltrack_images")
 LOCK = threading.RLock()
@@ -456,9 +458,20 @@ def load_data():
 
 
 DATA = load_data()
+DATA_STORE = None
+
+
+def configure_data_store(store):
+    global DATA, DATA_STORE
+    with LOCK:
+        DATA_STORE = store
+        DATA = store.load()
 
 
 def save_data():
+    if DATA_STORE is not None:
+        DATA_STORE.save(DATA)
+        return
     temporary = DATA_FILE.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(DATA, indent=2), encoding="utf-8")
     temporary.replace(DATA_FILE)
@@ -896,6 +909,7 @@ HTML = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#111312">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>ToolTrack — Workshop inventory</title>
 <style>
 :root{color-scheme:dark;--bg:#111312;--panel:#1a1d1b;--panel2:#202421;--line:#303632;--muted:#a2aaa3;--text:#f4f4ed;--accent:#ffad32;--accent2:#f6cb63;--green:#57cf88;--red:#ff7070;--blue:#8ebeff;--shadow:0 12px 32px #0003}
@@ -1340,6 +1354,18 @@ class ToolTrackHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             self.send_bytes(200, HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/favicon.ico":
+            self.send_response(302)
+            self.send_header("Location", "/favicon.svg")
+            self.end_headers()
+        elif path == "/favicon.svg":
+            icon = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+                '<rect width="64" height="64" rx="14" fill="#ffad32"/>'
+                '<text x="32" y="46" text-anchor="middle" font-size="42">🔧</text>'
+                '</svg>'
+            )
+            self.send_bytes(200, icon.encode("utf-8"), "image/svg+xml")
         elif path == "/api/state":
             with LOCK:
                 user_id = session_user(self)
@@ -1449,7 +1475,15 @@ class ToolTrackHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer((HOST, PORT), ToolTrackHandler)
+    try:
+        server = HTTPServer((HOST, PORT), ToolTrackHandler)
+    except OSError as exc:
+        if exc.errno == EADDRINUSE:
+            raise SystemExit(
+                f"Port {PORT} is already in use. Try another port, for example: "
+                f"PORT={PORT + 1} python app.py"
+            ) from None
+        raise
     print(f"ToolTrack is running at http://{HOST}:{PORT}")
     print(f"Demo data is stored in {DATA_FILE}")
     try:
